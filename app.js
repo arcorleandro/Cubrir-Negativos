@@ -5,7 +5,22 @@ const $ = id => document.getElementById(id);
 let rows = [], header = [], idx = {}, fileName = "stock";
 let selTipo, selUbic, selProd, prodDesc = new Map();
 
-/* ---------- Lectura del CSV ---------- */
+/* ---------- Formatos y limpieza de datos ---------- */
+function toNumber(v){
+  if (typeof v === "number") return v;
+  const s = String(v ?? "").trim();
+  if (s === "") return "";
+  const n = Number(s.includes(",") ? s.replace(/\./g,"").replace(",",".") : s);
+  return Number.isFinite(n) ? n : v;
+}
+
+const cleanItem = v => String(v ?? "").replace(/[+"'`´’‘“”\s\u00a0]/g, "");
+const itemOut = s => /^[1-9]\d*$/.test(s) ? Number(s) : s;
+const r6 = n => Math.round(n * 1e6) / 1e6;
+
+/* ---------- Lectura de CSV y libros de Excel ---------- */
+const EXCEL_EXT = /\.(xlsx|xls|xlsm|xlsb|ods)$/i;
+
 function decode(buf){
   let t = new TextDecoder("utf-8").decode(buf);
   if (t.includes("\uFFFD")) t = new TextDecoder("windows-1252").decode(buf);
@@ -16,18 +31,32 @@ function detectDelimiter(text){
   const c = d => first.split(d).length;
   return [";","\t",","].sort((a,b)=>c(b)-c(a))[0];
 }
+function normalizeData(rawMatrix){
+  return rawMatrix
+    .filter(r => r.some(v => String(v ?? "").trim() !== ""))
+    .map(r => r.map(v => typeof v === "string" ? v.trim() : v));
+}
 function parseCsv(text){
   const wb = XLSX.read(text, {type:"string", raw:true, FS:detectDelimiter(text)});
   const ws = wb.Sheets[wb.SheetNames[0]];
   const data = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:""});
-  return data.filter(r => r.some(v => String(v).trim() !== ""));
+  return normalizeData(data);
+}
+function parseExcel(buf){
+  const wb = XLSX.read(new Uint8Array(buf), {type:"array", raw:true});
+  if (!wb.SheetNames.length) throw new Error("El libro de Excel no tiene hojas.");
+  const ws = wb.Sheets[wb.SheetNames[0]];
+  const data = XLSX.utils.sheet_to_json(ws, {header:1, raw:true, defval:""});
+  return normalizeData(data);
 }
 
 async function loadFile(f){
   $("error").hidden = true;
   if (!f) return;
   try{
-    const data = parseCsv(decode(await f.arrayBuffer()));
+    const buf = await f.arrayBuffer();
+    const isExcel = EXCEL_EXT.test(f.name) || /spreadsheetml|ms-excel|opendocument\.spreadsheet/i.test(f.type);
+    const data = isExcel ? parseExcel(buf) : parseCsv(decode(buf));
     if (data.length < 2) throw new Error("El archivo no tiene datos.");
     header = data[0].map(h => String(h).trim());
     rows = data.slice(1);
@@ -40,7 +69,17 @@ async function loadFile(f){
     });
     if (missing.length) throw new Error("Faltan estas columnas en el archivo: " + missing.join(", ") + ".");
 
-    fileName = f.name.replace(/\.csv$/i, "");
+    // Aplica el mismo saneamiento de Nro. Item y Stock desde la carga para CSV y Excel
+    const itemCol = idx["Nro. Item"];
+    const stockCol = idx["Stock"];
+    rows = rows.map(r => {
+      const copy = r.slice();
+      copy[itemCol] = itemOut(cleanItem(copy[itemCol]));
+      copy[stockCol] = toNumber(copy[stockCol]);
+      return copy;
+    });
+
+    fileName = f.name.replace(/\.(csv|xlsx|xls|xlsm|xlsb|ods)$/i, "");
     $("fileInfo").hidden = false;
     $("fileInfo").textContent = `${f.name}: ${rows.length.toLocaleString("es")} filas cargadas.`;
     buildFilters();
@@ -121,7 +160,7 @@ const byTipoUbic = () => rows.filter(r => selTipo.has(String(r[idx["Tipo Alm."]]
 const prodsFor = () => {
   const m = new Map();
   byTipoUbic().forEach(r => {
-    const k = cleanItem(r[idx["Nro. Item"]]);
+    const k = String(cleanItem(r[idx["Nro. Item"]]));
     if (k !== "" && !m.get(k)) m.set(k, String(r[idx["Descripción"]]).trim());
   });
   prodDesc = m;
@@ -144,7 +183,7 @@ function refreshDest(){
 
 function filtered(){
   return rows.filter(r => selTipo.has(String(r[idx["Tipo Alm."]]).trim()) && selUbic.has(String(r[idx["Ubicación"]]).trim())
-    && (selProd.size === 0 || selProd.has(cleanItem(r[idx["Nro. Item"]]))));
+    && (selProd.size === 0 || selProd.has(String(cleanItem(r[idx["Nro. Item"]])))));
 }
 function update(){
   if (!selTipo || !selUbic || !selProd) return;
@@ -155,17 +194,6 @@ function update(){
 }
 
 /* ---------- Generar Excel ---------- */
-function toNumber(v){
-  if (typeof v === "number") return v;
-  const s = String(v).trim();
-  if (s === "") return "";
-  const n = Number(s.includes(",") ? s.replace(/\./g,"").replace(",",".") : s);
-  return Number.isFinite(n) ? n : v;
-}
-
-const cleanItem = v => String(v ?? "").replace(/[+"'`´’‘“”\s\u00a0]/g, "");
-const itemOut = s => /^[1-9]\d*$/.test(s) ? Number(s) : s;
-const r6 = n => Math.round(n * 1e6) / 1e6;
 const IT_HEAD = ["Nro. Item","Descripción","Stock","UM","Ubicación","Lote","Ubicacion Final","Lote destino"];
 const NC_HEAD = IT_HEAD.slice(0, 6);
 
@@ -177,7 +205,7 @@ function coverNegatives(dest){
   filtered().forEach(r => {
     const st = toNumber(r[idx["Stock"]]);
     if (typeof st !== "number" || st === 0) return;
-    const item = cleanItem(r[idx["Nro. Item"]]);
+    const item = String(cleanItem(r[idx["Nro. Item"]]));
     if (!groups.has(item)) groups.set(item, []);
     groups.get(item).push({item, desc:r[idx["Descripción"]], um:r[idx["UM"]], ubic:String(r[idx["Ubicación"]]).trim(), lote:r[idx["Lote"]], st, fin:st});
   });
