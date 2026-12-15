@@ -1,9 +1,17 @@
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+
 const KEEP = ["Tipo Alm.","Nro. Item","Descripción","UM","Ubicación","Lote","Estado Lote","Stock","Fecha Alta Lote"];
 const norm = s => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toLowerCase();
 const $ = id => document.getElementById(id);
 
 let rows = [], header = [], idx = {}, fileName = "stock";
 let selTipo, selUbic, selProd, prodDesc = new Map();
+let allFileLpLocs = [];
+const lpCustomDest = new Map();
 
 /* ---------- Formatos y limpieza de datos ---------- */
 function toNumber(v){
@@ -69,7 +77,6 @@ async function loadFile(f){
     });
     if (missing.length) throw new Error("Faltan estas columnas en el archivo: " + missing.join(", ") + ".");
 
-    // Aplica el mismo saneamiento de Nro. Item y Stock desde la carga para CSV y Excel
     const itemCol = idx["Nro. Item"];
     const stockCol = idx["Stock"];
     rows = rows.map(r => {
@@ -79,6 +86,12 @@ async function loadFile(f){
       return copy;
     });
 
+    const ubicCol = idx["Ubicación"];
+    allFileLpLocs = [...new Set(
+      rows.map(r => String(r[ubicCol] ?? "").trim()).filter(u => u !== "" && isLP(u))
+    )].sort((a,b) => a.localeCompare(b, "es", {numeric:true}));
+
+    lpCustomDest.clear();
     fileName = f.name.replace(/\.(csv|xlsx|xls|xlsm|xlsb|ods)$/i, "");
     $("fileInfo").hidden = false;
     $("fileInfo").textContent = `${f.name}: ${rows.length.toLocaleString("es")} filas cargadas.`;
@@ -102,9 +115,12 @@ function multiSelect(root, label, values, onChange, labelOf = v => v === "" ? "(
   const btn = root.querySelector("button"), panel = root.querySelector(".ms-panel"),
         search = root.querySelector("input"), list = root.querySelector(".ms-list"),
         title = root.querySelector(".t");
-  const refreshTitle = () => {
+  const updateLabelOnly = () => {
     title.textContent = selected.size === 0 ? emptyTitle :
       selected.size === values.length ? `Todas (${values.length})` : `${selected.size} de ${values.length}`;
+  };
+  const refreshTitle = () => {
+    updateLabelOnly();
     onChange();
   };
   const render = () => {
@@ -132,9 +148,12 @@ function multiSelect(root, label, values, onChange, labelOf = v => v === "" ? "(
   selected.setValues = nv => {
     values = nv;
     [...selected].forEach(v => { if (!nv.includes(v)) selected.delete(v); });
-    search.value = ""; render(); refreshTitle();
+    search.value = "";
+    render();
+    updateLabelOnly();
   };
-  render(); refreshTitle();
+  render();
+  updateLabelOnly();
   return selected;
 }
 
@@ -145,17 +164,24 @@ function buildFilters(){
   $("done").hidden = true;
   $("dest").onchange = update;
   selTipo = selUbic = selProd = null;
-  selTipo = multiSelect($("msTipo"), "Tipo Alm.", unique("Tipo Alm."), () => selUbic ? selUbic.setValues(ubicsFor()) : update());
-  selUbic = multiSelect($("msUbic"), "Ubicación", ubicsFor(), () => selProd ? selProd.setValues(prodsFor()) : update());
+  selTipo = multiSelect($("msTipo"), "Tipo Alm.", unique("Tipo Alm."), () => {
+    if (selUbic) {
+      selUbic.setValues(ubicsFor());
+      if (selProd) selProd.setValues(prodsFor());
+    }
+    update();
+  });
+  selUbic = multiSelect($("msUbic"), "Ubicación", ubicsFor(), () => {
+    if (selProd) selProd.setValues(prodsFor());
+    update();
+  });
   selProd = multiSelect($("msProd"), "Producto", prodsFor(), update, k => prodLabel(k), "Número o descripción…", "Todos los productos");
   update();
 }
 
-// Ubicaciones que existen para los tipos de almacenamiento elegidos
 const ubicsFor = () => [...new Set(rows.filter(r => selTipo.has(String(r[idx["Tipo Alm."]]).trim()))
   .map(r => String(r[idx["Ubicación"]]).trim()))].sort((a,b) => a.localeCompare(b,"es",{numeric:true}));
 
-// Un producto = un Nro. Item (cada ítem tiene una sola descripción); se busca por número o descripción
 const byTipoUbic = () => rows.filter(r => selTipo.has(String(r[idx["Tipo Alm."]]).trim()) && selUbic.has(String(r[idx["Ubicación"]]).trim()));
 const prodsFor = () => {
   const m = new Map();
@@ -170,13 +196,121 @@ const prodLabel = k => prodDesc.get(k) ? `${k} – ${prodDesc.get(k)}` : k;
 
 const isLP = u => /^(env|ela)/i.test(u);
 
-// La lista de destino depende de los filtros; las ENV se agrupan como "Linea Productiva"
+function activeItemGroups(sourceRows = filtered()){
+  const groups = new Map();
+  sourceRows.forEach(r => {
+    const st = toNumber(r[idx["Stock"]]);
+    if (typeof st !== "number" || st === 0) return;
+    const item = String(cleanItem(r[idx["Nro. Item"]]));
+    if (!groups.has(item)) groups.set(item, []);
+    groups.get(item).push({
+      item,
+      desc: r[idx["Descripción"]],
+      um: r[idx["UM"]],
+      ubic: String(r[idx["Ubicación"]]).trim(),
+      lote: r[idx["Lote"]],
+      st,
+      fin: st
+    });
+  });
+  return groups;
+}
+
+function itemsWithoutLP(sourceRows = filtered()){
+  const missingItems = [];
+  activeItemGroups(sourceRows).forEach((lines, item) => {
+    if (!lines.some(l => isLP(l.ubic))) {
+      const desc = String(lines[0]?.desc ?? "").trim();
+      missingItems.push({ item, desc });
+    }
+  });
+  return missingItems.sort((a,b) => a.item.localeCompare(b.item, "es", {numeric:true}));
+}
+
+function renderLpFallback(currentRows = filtered()){
+  const box = $("lpFallbackBox");
+  const list = $("lpFallbackList");
+  const isLpSelected = $("dest").value === "__LP__";
+
+  if (!isLpSelected || selTipo.size === 0 || selUbic.size === 0) {
+    box.hidden = true;
+    list.innerHTML = "";
+    return true;
+  }
+
+  const missingItems = itemsWithoutLP(currentRows);
+  const activeMissingSet = new Set(missingItems.map(m => m.item));
+  [...lpCustomDest.keys()].forEach(k => {
+    if (!activeMissingSet.has(k)) lpCustomDest.delete(k);
+  });
+
+  if (!missingItems.length) {
+    box.hidden = true;
+    list.innerHTML = "";
+    return true;
+  }
+
+  box.hidden = false;
+  list.innerHTML = "";
+
+  if (!allFileLpLocs.length) {
+    list.innerHTML = '<p class="text-xs font-medium text-red-700 dark:text-red-300">No se encontraron ubicaciones que empiecen con ELA o ENV en el archivo cargado.</p>';
+    return false;
+  }
+
+  let allAssigned = true;
+
+  missingItems.forEach(({ item, desc }) => {
+    const row = document.createElement("div");
+    row.className = "flex flex-col gap-1.5 rounded-lg border border-amber-200/90 bg-white/80 p-2.5 dark:border-amber-800/60 dark:bg-slate-900/70 sm:flex-row sm:items-center sm:justify-between sm:gap-3";
+
+    const info = document.createElement("div");
+    info.className = "min-w-0 flex-1";
+    info.innerHTML = `<span class="text-sm font-semibold text-slate-900 dark:text-slate-100">${item}</span>` +
+      (desc ? ` <span class="text-xs text-slate-600 dark:text-slate-400">– ${desc}</span>` : "");
+
+    const sel = document.createElement("select");
+    sel.className = "field sm:w-60";
+    sel.setAttribute("aria-label", `Destino ELA/ENV para ${item}`);
+
+    const phOpt = new Option("Elegir ELA o ENV…", "");
+    phOpt.disabled = true;
+    sel.add(phOpt);
+
+    allFileLpLocs.forEach(loc => {
+      sel.add(new Option(loc, loc));
+    });
+
+    const saved = lpCustomDest.get(item) || "";
+    if (saved && allFileLpLocs.includes(saved)) {
+      sel.value = saved;
+    } else {
+      sel.value = "";
+      allAssigned = false;
+    }
+
+    sel.onchange = () => {
+      if (sel.value) {
+        lpCustomDest.set(item, sel.value);
+      } else {
+        lpCustomDest.delete(item);
+      }
+      update();
+    };
+
+    row.append(info, sel);
+    list.append(row);
+  });
+
+  return allAssigned;
+}
+
 function refreshDest(){
   const d = $("dest"), prev = d.value;
   const locs = [...new Set(byTipoUbic().map(r => String(r[idx["Ubicación"]]).trim()))].filter(Boolean)
     .sort((a,b) => a.localeCompare(b,"es",{numeric:true}));
   d.innerHTML = '<option value="" disabled selected>Seleccionar…</option><option value="__none__">No mover los sobrantes</option>';
-  if (locs.some(isLP)) d.add(new Option("Linea Productiva", "__LP__"));
+  if (locs.some(isLP) || allFileLpLocs.length > 0) d.add(new Option("Linea Productiva", "__LP__"));
   locs.filter(u => !isLP(u)).forEach(u => d.add(new Option(u, u)));
   if (prev && [...d.options].some(o => o.value === prev)) d.value = prev;
 }
@@ -188,38 +322,30 @@ function filtered(){
 function update(){
   if (!selTipo || !selUbic || !selProd) return;
   refreshDest();
-  const ready = selTipo.size > 0 && selUbic.size > 0 && $("dest").value !== "";
+  const currentRows = filtered();
+  const lpReady = renderLpFallback(currentRows);
+  const ready = selTipo.size > 0 && selUbic.size > 0 && $("dest").value !== "" && lpReady;
   $("gen").disabled = !ready;
-  $("count").textContent = ready ? `${filtered().length.toLocaleString("es")} filas coinciden con tu selección.` : "";
+  $("count").textContent = ready ? `${currentRows.length.toLocaleString("es")} filas coinciden con tu selección.` : "";
 }
 
 /* ---------- Generar Excel ---------- */
 const IT_HEAD = ["Nro. Item","Descripción","Stock","UM","Ubicación","Lote","Ubicacion Final","Lote destino"];
 const NC_HEAD = IT_HEAD.slice(0, 6);
 
-// Cubre cada negativo con positivos del mismo ítem; el sobrante va a "dest" (si hay)
 function coverNegatives(dest){
   const LP = dest === "__LP__";
-  const envList = [...new Set(filtered().map(r => String(r[idx["Ubicación"]]).trim()).filter(isLP))].sort();
-  const groups = new Map();
-  filtered().forEach(r => {
-    const st = toNumber(r[idx["Stock"]]);
-    if (typeof st !== "number" || st === 0) return;
-    const item = String(cleanItem(r[idx["Nro. Item"]]));
-    if (!groups.has(item)) groups.set(item, []);
-    groups.get(item).push({item, desc:r[idx["Descripción"]], um:r[idx["UM"]], ubic:String(r[idx["Ubicación"]]).trim(), lote:r[idx["Lote"]], st, fin:st});
-  });
+  const groups = activeItemGroups();
   const out = [], left = [], fin = []; let uncovered = 0, before = 0, removed = 0, created = 0;
-  groups.forEach(lines => {
-    // Linea Productiva: una sola ENV por ítem (la que ya tiene más positivo; si no hay, otra ENV del ítem o la primera ENV filtrada)
+
+  groups.forEach((lines, item) => {
     let target = dest;
     if (LP) {
       const sum = {};
       lines.filter(l => l.st > 0 && isLP(l.ubic)).forEach(l => sum[l.ubic] = (sum[l.ubic] || 0) + l.st);
       const best = Object.keys(sum).sort((a,b) => sum[b] - sum[a])[0];
-      target = best || (lines.find(l => isLP(l.ubic)) || {}).ubic || envList[0] || "";
+      target = best || (lines.find(l => isLP(l.ubic)) || {}).ubic || lpCustomDest.get(item) || "";
     }
-    // primero se usan los positivos que NO están en el destino, y los de mayor stock
     const pos = lines.filter(l => l.st > 0).sort((a,b) => ((a.ubic === target) - (b.ubic === target)) || b.st - a.st);
     const push = (p, qty, to, ld = p.lote) => out.push([itemOut(p.item), p.desc, qty, p.um, p.ubic, p.lote, to, ld]);
     lines.filter(l => l.st < 0).forEach(n => {
@@ -253,7 +379,6 @@ function coverNegatives(dest){
 $("gen").onclick = () => {
   const wb = XLSX.utils.book_new();
 
-  // 2. Stock Filtros: solo las columnas pedidas y la selección del usuario
   const cols = KEEP.map(k => idx[k]);
   const stockPos = KEEP.indexOf("Stock"), itemPos = KEEP.indexOf("Nro. Item");
   const body = filtered().map(r => cols.map((c,i) => i === stockPos ? toNumber(r[c]) : i === itemPos ? itemOut(cleanItem(r[c])) : r[c]));
@@ -261,7 +386,6 @@ $("gen").onclick = () => {
   wsF["!cols"] = KEEP.map((k,i) => ({wch: Math.min(40, Math.max(k.length, ...body.slice(0,500).map(r => String(r[i]).length)) + 2)}));
   XLSX.utils.book_append_sheet(wb, wsF, "Stock Filtros");
 
-  // 3. IT Negativos: transferencias para cubrir negativos
   let dv = $("dest").value;
   dv = dv === "__none__" ? "" : dv;
   const res = coverNegatives(dv);
@@ -269,12 +393,10 @@ $("gen").onclick = () => {
   wsI["!cols"] = IT_HEAD.map((k,i) => ({wch: Math.min(40, Math.max(k.length, ...res.out.slice(0,500).map(r => String(r[i]).length)) + 2)}));
   XLSX.utils.book_append_sheet(wb, wsI, "IT Negativos");
 
-  // 4. Negativos sin cubrir: lo que quedó negativo después de las transferencias
   const wsN = XLSX.utils.aoa_to_sheet([NC_HEAD, ...res.left]);
   wsN["!cols"] = NC_HEAD.map((k,i) => ({wch: Math.min(40, Math.max(k.length, ...res.left.slice(0,500).map(r => String(r[i]).length)) + 2)}));
   XLSX.utils.book_append_sheet(wb, wsN, "Negativos sin cubrir");
 
-  // 5. Stock final: cómo queda el stock después de las transferencias
   const wsS = XLSX.utils.aoa_to_sheet([NC_HEAD, ...res.fin]);
   wsS["!cols"] = NC_HEAD.map((k,i) => ({wch: Math.min(40, Math.max(k.length, ...res.fin.slice(0,500).map(r => String(r[i]).length)) + 2)}));
   XLSX.utils.book_append_sheet(wb, wsS, "Stock final");

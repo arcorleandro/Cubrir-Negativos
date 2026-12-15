@@ -3,7 +3,15 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f766e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Cubrir negativos">
 <title>Cubrir negativos</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap">
@@ -92,10 +100,11 @@
     <label class="mb-1.5 block text-sm font-semibold" for="dest">Ubicación destino de los positivos</label>
     <select id="dest" class="field"></select>
 
-    <p class="mb-2 mt-6 text-sm text-slate-500 dark:text-slate-400">El archivo tendrá estas hojas:</p>
-    <ul class="flex flex-wrap gap-2">
-      <li class="rounded-lg bg-teal-50 px-3 py-1 text-sm font-medium text-teal-800 dark:bg-teal-950 dark:text-teal-200">Stock Filtros</li><li class="rounded-lg bg-teal-50 px-3 py-1 text-sm font-medium text-teal-800 dark:bg-teal-950 dark:text-teal-200">IT Negativos</li><li class="rounded-lg bg-teal-50 px-3 py-1 text-sm font-medium text-teal-800 dark:bg-teal-950 dark:text-teal-200">Negativos sin cubrir</li><li class="rounded-lg bg-teal-50 px-3 py-1 text-sm font-medium text-teal-800 dark:bg-teal-950 dark:text-teal-200">Stock final</li>
-    </ul>
+    <div id="lpFallbackBox" class="mt-5 rounded-xl border border-amber-300/80 bg-amber-50/80 p-4 dark:border-amber-700/60 dark:bg-amber-950/30" hidden>
+      <p class="text-sm font-semibold text-amber-900 dark:text-amber-200">Productos sin ubicación ELA o ENV</p>
+      <p class="mt-1 text-xs text-amber-800 dark:text-amber-300">Los siguientes productos no tienen ninguna ubicación que empiece con ELA o ENV en la selección actual. Elige a qué ubicación ELA o ENV del archivo deseas enviar cada uno:</p>
+      <div id="lpFallbackList" class="mt-3 space-y-2.5"></div>
+    </div>
 
     <div class="mt-8 flex justify-center">
       <button id="gen" disabled class="rounded-xl bg-teal-700 px-8 py-3.5 text-base font-semibold text-white shadow-lg shadow-teal-700/25 transition hover:bg-teal-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-500 disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none dark:bg-teal-400 dark:text-slate-950 dark:hover:bg-teal-300">Generar y descargar Excel</button>
@@ -106,7 +115,7 @@
 </main>
 
 <footer class="border-t border-slate-200 py-6 text-center text-sm text-slate-500 dark:border-slate-800 dark:text-slate-400">
-  Programa hecho por <span class="font-semibold text-slate-700 dark:text-slate-200">L. Lohay</span> &middot; Arcor San Juan
+  Desarrollado por L. Lohay - Arcor San Juan
 </footer>
 <script src="app.js"></script>
 </body>
